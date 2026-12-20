@@ -1,0 +1,338 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum Role {
+  SALES_REPRESENTATIVE
+  SALES_MANAGER
+  ADMINISTRATOR
+}
+
+enum AssignmentRole {
+  REPRESENTATIVE
+  MANAGER
+}
+
+enum UnitStatus {
+  AVAILABLE
+  BOOKED
+  BLOCKED
+  ON_HOLD
+  CANCELLED
+}
+
+enum DiscountStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+enum BookingStatus {
+  PENDING
+  CONFIRMED
+  CANCELLED
+  REJECTED
+}
+
+enum ActivityType {
+  BOOKING
+  DISCOUNT
+  PRICE_CHANGE
+  UNIT_STATUS
+  PROJECT
+  RELEASE
+}
+
+model User {
+  id                   String               @id @default(cuid())
+  name                 String
+  email                String               @unique
+  passwordHash         String
+  role                 Role
+  approvalLimitPercent Decimal?             @db.Decimal(5, 2)
+  active               Boolean              @default(true)
+  createdAt            DateTime             @default(now())
+  updatedAt            DateTime             @updatedAt
+  sessions             Session[]
+  projectAssignments   ProjectAssignment[]
+  discountRequests     DiscountRequest[]    @relation("DiscountRequester")
+  discountDecisions    DiscountRequest[]    @relation("DiscountDecider")
+  bookings             Booking[]
+  priceChanges         UnitPriceHistory[]
+  pricingRuleChanges   PricingRuleHistory[]
+  activities           Activity[]
+}
+
+model Session {
+  id        String   @id @default(cuid())
+  tokenHash String   @unique
+  userId    String
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([expiresAt])
+}
+
+model Project {
+  id                 String               @id @default(cuid())
+  name               String
+  code               String               @unique
+  location           String
+  description        String?
+  active             Boolean              @default(true)
+  createdAt          DateTime             @default(now())
+  assignments        ProjectAssignment[]
+  phases             ReleasePhase[]
+  towers             Tower[]
+  units              Unit[]
+  discounts          DiscountRequest[]
+  bookings           Booking[]
+  pricingRules       PricingRule[]
+  pricingRuleHistory PricingRuleHistory[]
+  priceHistory       UnitPriceHistory[]
+  activities         Activity[]
+}
+
+model Tower {
+  id            String         @id @default(cuid())
+  projectId     String
+  code          String
+  name          String
+  floors        Int
+  unitsPerFloor Int
+  createdAt     DateTime       @default(now())
+  project       Project        @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  units         Unit[]
+  phases        ReleasePhase[]
+  pricingRules  PricingRule[]
+
+  @@unique([projectId, code])
+  @@index([projectId])
+}
+
+model ProjectAssignment {
+  id        String         @id @default(cuid())
+  userId    String
+  projectId String
+  role      AssignmentRole
+  createdAt DateTime       @default(now())
+  user      User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  project   Project        @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, projectId, role])
+  @@index([projectId, role])
+}
+
+model ReleasePhase {
+  id                          String    @id @default(cuid())
+  projectId                   String
+  name                        String
+  released                    Boolean   @default(false)
+  releasedAt                  DateTime?
+  releaseDate                 DateTime?
+  previousCompletionThreshold Decimal?  @db.Decimal(5, 2)
+  premiumUnitsReserved        Int       @default(0)
+  towerId                     String?
+  project                     Project   @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  tower                       Tower?    @relation(fields: [towerId], references: [id], onDelete: SetNull)
+  units                       Unit[]
+
+  @@unique([projectId, name])
+}
+
+model ExternalHold {
+  unitId    String   @id
+  unit      Unit     @relation(fields: [unitId], references: [id], onDelete: Cascade)
+  phone     String
+  expiresAt DateTime @db.Timestamptz(3)
+
+  @@index([expiresAt])
+}
+
+model Unit {
+  externalHold   ExternalHold?
+  id             String             @id @default(cuid())
+  projectId      String
+  towerId        String?
+  releasePhaseId String?
+  code           String
+  floor          Int                @default(1)
+  configuration  String             @default("2 BHK")
+  areaSqFt       Int                @default(840)
+  facing         String             @default("East")
+  view           String             @default("Garden")
+  isCorner       Boolean            @default(false)
+  status         UnitStatus         @default(AVAILABLE)
+  basePrice      Decimal            @db.Decimal(14, 2)
+  currentPrice   Decimal            @default(25000000) @db.Decimal(14, 2)
+  createdAt      DateTime           @default(now())
+  updatedAt      DateTime           @updatedAt
+  project        Project            @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  tower          Tower?             @relation(fields: [towerId], references: [id], onDelete: SetNull)
+  releasePhase   ReleasePhase?      @relation(fields: [releasePhaseId], references: [id], onDelete: SetNull)
+  discounts      DiscountRequest[]
+  bookings       Booking[]
+  priceHistory   UnitPriceHistory[]
+
+  @@unique([projectId, code])
+  @@index([projectId, status])
+  @@index([towerId, floor])
+  @@index([releasePhaseId])
+}
+
+model DiscountRequest {
+  id                String         @id @default(cuid())
+  requesterId       String
+  projectId         String
+  unitId            String
+  reason            String
+  discountPercent   Decimal        @db.Decimal(5, 2)
+  unitPriceSnapshot Decimal        @db.Decimal(14, 2)
+  status            DiscountStatus @default(PENDING)
+  decisionComment   String?
+  decidedById       String?
+  decidedAt         DateTime?
+  createdAt         DateTime       @default(now())
+  requester         User           @relation("DiscountRequester", fields: [requesterId], references: [id], onDelete: Restrict)
+  decidedBy         User?          @relation("DiscountDecider", fields: [decidedById], references: [id], onDelete: SetNull)
+  project           Project        @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  unit              Unit           @relation(fields: [unitId], references: [id], onDelete: Cascade)
+
+  @@index([projectId, status])
+  @@index([requesterId])
+}
+
+model Booking {
+  id                      String             @id @default(cuid())
+  reference               String             @unique
+  projectId               String
+  unitId                  String
+  representativeId        String
+  status                  BookingStatus      @default(CONFIRMED)
+  bookedAt                DateTime           @default(now())
+  reviewExpiresAt         DateTime?
+  listPrice               Decimal            @db.Decimal(14, 2)
+  approvedDiscountPercent Decimal            @default(0) @db.Decimal(5, 2)
+  realisedPrice           Decimal            @db.Decimal(14, 2)
+  discountReason          String?
+  paymentPlan             String             @default("Construction linked")
+  project                 Project            @relation(fields: [projectId], references: [id], onDelete: Restrict)
+  unit                    Unit               @relation(fields: [unitId], references: [id], onDelete: Restrict)
+  representative          User               @relation(fields: [representativeId], references: [id], onDelete: Restrict)
+  applicants              BookingApplicant[]
+  paymentMilestones       PaymentMilestone[]
+
+  @@index([projectId, bookedAt])
+  @@index([representativeId, bookedAt])
+  @@index([unitId])
+  @@index([status, bookedAt])
+}
+
+model BookingApplicant {
+  id        String  @id @default(cuid())
+  bookingId String
+  name      String
+  email     String?
+  phone     String?
+  isPrimary Boolean @default(false)
+  booking   Booking @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+
+  @@index([bookingId])
+}
+
+model PaymentMilestone {
+  id         String    @id @default(cuid())
+  bookingId  String
+  name       String
+  duePercent Decimal   @db.Decimal(5, 2)
+  dueDate    DateTime?
+  paidAt     DateTime?
+  booking    Booking   @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+
+  @@index([bookingId])
+}
+
+model PricingRule {
+  id                      String   @id @default(cuid())
+  projectId               String
+  towerId                 String?
+  baseRatePerSqFt         Decimal  @db.Decimal(12, 2)
+  floorRisePerFloor       Decimal  @default(0) @db.Decimal(12, 2)
+  viewPremiumPercent      Decimal  @default(0) @db.Decimal(5, 2)
+  cornerPremiumPercent    Decimal  @default(0) @db.Decimal(5, 2)
+  towerPremiumPercent     Decimal  @default(0) @db.Decimal(5, 2)
+  bookingThresholdPercent Decimal  @default(10) @db.Decimal(5, 2)
+  bookingsPerIncrease     Int      @default(10)
+  bookingIncreasePercent  Decimal  @default(1) @db.Decimal(5, 2)
+  updatedAt               DateTime @updatedAt
+  updatedById             String?
+  project                 Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  tower                   Tower?   @relation(fields: [towerId], references: [id], onDelete: Cascade)
+
+  @@index([projectId, towerId])
+}
+
+model PricingRuleHistory {
+  id          String   @id @default(cuid())
+  projectId   String
+  towerId     String?
+  changedById String
+  previous    Json?
+  updated     Json
+  changedAt   DateTime @default(now())
+  project     Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  changedBy   User     @relation(fields: [changedById], references: [id], onDelete: Restrict)
+
+  @@index([projectId, changedAt])
+}
+
+model UnitPriceHistory {
+  id          String   @id @default(cuid())
+  projectId   String
+  unitId      String?
+  changedById String
+  oldPrice    Decimal  @db.Decimal(14, 2)
+  newPrice    Decimal  @db.Decimal(14, 2)
+  reason      String
+  changedAt   DateTime @default(now())
+  project     Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  unit        Unit?    @relation(fields: [unitId], references: [id], onDelete: SetNull)
+  changedBy   User     @relation(fields: [changedById], references: [id], onDelete: Restrict)
+
+  @@index([projectId, changedAt])
+  @@index([unitId, changedAt])
+}
+
+model Activity {
+  id        String       @id @default(cuid())
+  projectId String?
+  actorId   String?
+  type      ActivityType
+  title     String
+  detail    String?
+  createdAt DateTime     @default(now())
+  project   Project?     @relation(fields: [projectId], references: [id], onDelete: SetNull)
+  actor     User?        @relation(fields: [actorId], references: [id], onDelete: SetNull)
+
+  @@index([projectId, createdAt])
+  @@index([createdAt])
+}
+
+model WebhookEvent {
+  id           String    @id @default(cuid())
+  eventType    String
+  payload      Json
+  createdAt    DateTime  @default(now())
+  attemptCount Int       @default(0)
+  deliveredAt  DateTime?
+  lastError    String?
+
+  @@index([deliveredAt, createdAt])
+}
